@@ -30,9 +30,9 @@
     "schema": "prisma/schema"
   },
   "dependencies": {
-    "@blamnetwork/blf": "^1.2.1",
-    "@blamnetwork/datamine": "^1.0.0",
-    "@craftycodie/cstruct": "^2.0.0-alpha.5",
+    "@blamnetwork/blf": "^1.2.3",
+    "@blamnetwork/datamine": "^1.1.1",
+    "@craftycodie/cstruct": "^2.0.2",
     "@faker-js/faker": "^8.4.1",
     "@nestjs/common": "^11.1.0",
     "@nestjs/core": "^11.1.0",

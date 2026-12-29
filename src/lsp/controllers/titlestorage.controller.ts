@@ -20,6 +20,11 @@ import { Halo3PopulationService } from '../halo3/population.service';
 import { HaloReachPopulationService } from '../haloreach/population.service';
 import { TitleID } from 'src/xbox/titles';
 import { ParseHexPipe } from 'src/middleware/ParseHexPipe';
+import { Halo2StorageService } from '../halo2/storage.service';
+import { resolveWithin } from 'src/utils/safe-path';
+import { HALO2_TITLE_ID_HEX } from '../halo2/constants';
+
+const STORAGE_PATH_SEGMENT_REGEX = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
 @ApiTags('Title Storage')
 @Controller('/storage/title')
@@ -28,6 +33,7 @@ export class TitleStorageController {
     @Inject(ILoggerSymbol) private readonly logger: ILogger,
     private readonly halo3PopulationService: Halo3PopulationService,
     private readonly reachPopulationService: HaloReachPopulationService,
+    private readonly halo2StorageService: Halo2StorageService,
   ) {}
 
   @ApiOperation({
@@ -90,6 +96,34 @@ export class TitleStorageController {
   }
 
   @ApiOperation({
+    summary: 'Halo 2 Title Storage',
+    description: "Halo 2 reads its title storage from Xbox Live storage rather than from this server, so this route is for whatever serves that storage. \
+      The banned player and banned machine lists ('multiplayer_banned_player_list000.dat' to '127', 'multiplayer_banned_machine_list000.dat' to '031') are built from the database. \
+      Any other file is served from the static title storage folder.",
+  })
+  @ApiTags('Halo 2')
+  @ApiParam({ name: 'folder', example: '9809', description: "The build number, or 'test' for pre-release builds." })
+  @ApiParam({ name: 'filename', example: 'multiplayer_banned_player_list000.dat' })
+  @Get(`/${HALO2_TITLE_ID_HEX}/:folder/:filename`)
+  async getHalo2TitleFile(
+    @Param('folder') folder: string,
+    @Param('filename') filename: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (!STORAGE_PATH_SEGMENT_REGEX.test(folder) || !STORAGE_PATH_SEGMENT_REGEX.test(filename)) {
+      throw new NotFoundException();
+    }
+
+    const bannedList = await this.halo2StorageService.getBannedListFile(filename);
+    if (bannedList) {
+      res.set('Cache-Control', 'no-cache');
+      return new StreamableFile(bannedList, { disposition: `filename=${filename}`, length: bannedList.byteLength });
+    }
+
+    return this.getStaticFile([HALO2_TITLE_ID_HEX, folder, filename], res);
+  }
+
+  @ApiOperation({
     summary: 'Static Title Storage',
     description: "Used to download static title storage files. These are mostly BLF files containing matchmaking playlist configuration, network configuration, MOTDs etc. \
       This endpoint is used for anything not dynamic.",
@@ -116,13 +150,13 @@ export class TitleStorageController {
   @ApiTags('Halo 3: ODST')
   @ApiTags('Halo: Reach')
   async getStaticFile(
-    @Param('path') path: string,
+    @Param('path') path: string | string[],
     @Res({ passthrough: true }) res: Response,
   ) {
-    const filePath = join(process.cwd(), TITLE_STORAGE_FOLDER, ...path);
-    const fileName = basename(filePath);
+    const filePath = resolveWithin(join(process.cwd(), TITLE_STORAGE_FOLDER), [path].flat());
+    if (!filePath || !existsSync(filePath)) throw new NotFoundException();
 
-    if (!existsSync(filePath)) throw new NotFoundException();
+    const fileName = basename(filePath);
 
     const stats = await stat(filePath);
 

@@ -32,6 +32,31 @@ import { HaloReachUploadService } from './haloreach/upload.service';
 import { HaloReachCarnageReportService } from './haloreach/carnagereport.service';
 import { HaloReachPopulationService } from './haloreach/population.service';
 import { HaloReachSpartanRenderService } from './haloreach/spartan-render.service';
+import { Halo2UploadService } from './halo2/upload.service';
+import { Halo2CarnageReportService } from './halo2/carnagereport.service';
+import { Halo2StorageService } from './halo2/storage.service';
+import { HALO2_TITLE_ID_HEX } from './halo2/constants';
+
+/**
+ * The games only speak HTTP/1.0, so everything else is turned away, except the Halo 2 storage files:
+ * Halo 2 reads those through Xbox Live storage, and the server standing in for it fetches them here.
+ */
+export function configureLSPMiddleware(consumer: MiddlewareConsumer): void {
+    consumer
+        .apply(HTTP1_0Middleware)
+        .exclude(
+            { path: `/storage/title/${HALO2_TITLE_ID_HEX}/*path`, method: RequestMethod.GET },
+            { path: `/storage/user/${HALO2_TITLE_ID_HEX}/*path`, method: RequestMethod.GET },
+        )
+        .forRoutes('*');
+    consumer
+        .apply(AppLoggerMiddleware)
+        .exclude(
+            // This one is noisy.
+            { path: '/ReachPresenceApi/heartbeat.ashx', method: RequestMethod.POST }
+        )
+        .forRoutes('*');
+}
 
 @Module({
     imports: [
@@ -51,6 +76,9 @@ import { HaloReachSpartanRenderService } from './haloreach/spartan-render.servic
     ],
     providers: [
         UploadService,
+        Halo2UploadService,
+        Halo2CarnageReportService,
+        Halo2StorageService,
         Halo3UploadService,
         HaloReachUploadService,
         Halo3CarnageReportService,
@@ -76,13 +104,6 @@ import { HaloReachSpartanRenderService } from './haloreach/spartan-render.servic
 })
 export class LSPModule implements NestModule {
     configure(consumer: MiddlewareConsumer): void {
-        consumer.apply(HTTP1_0Middleware).forRoutes('*');
-        consumer    
-            .apply(AppLoggerMiddleware)
-            .exclude(
-                // This one is noisy.
-                { path: '/ReachPresenceApi/heartbeat.ashx', method: RequestMethod.POST }
-            )
-            .forRoutes('*');
+        configureLSPMiddleware(consumer);
     }
 }

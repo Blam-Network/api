@@ -1,0 +1,272 @@
+model halo2_game {
+  id                           String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  game_instance                Decimal              @db.Decimal(20, 0)
+  build_number                 Int
+  uploaded_at                  DateTime             @default(now()) @db.Timestamp(6)
+  hopper_identifier            Int?
+  hopper_name                  String?              @db.VarChar(16)
+  hopper_ranked                Boolean
+  hopper_team_based            Boolean
+  hopper_clan_based            Boolean
+  game_variant_name            String               @db.VarChar(32)
+  game_engine                  Int                  @db.SmallInt
+  round_setting                Int
+  score_to_win_round           Int
+  round_time_limit             Int
+  maximum_players              Int
+  respawn_time                 Int
+  weapon_set                   Int                  @db.SmallInt
+  starting_equipment_primary   Int                  @db.SmallInt
+  starting_equipment_secondary Int                  @db.SmallInt
+  map_id                       Int
+  scenario_path                String               @db.VarChar(260)
+  started                      Boolean
+  start_time                   DateTime             @db.Timestamp(6)
+  finished                     Boolean
+  finish_time                  DateTime             @db.Timestamp(6)
+  migrated_to_group            Boolean
+  migrated_solo                Boolean
+  simulation_aborted           Boolean
+  teams                        halo2_game_team[]
+  players                      halo2_game_player[]
+  machines                     halo2_game_machine[]
+  events                       halo2_game_event[]
+
+  @@index([game_instance])
+  @@index([start_time])
+  @@index([finish_time])
+  @@index([map_id])
+  @@map("game")
+  @@schema("halo2")
+}
+
+model halo2_game_team {
+  game_id          String     @db.Uuid
+  team_index       Int        @db.SmallInt
+  standing         Int        @db.SmallInt
+  score            Int
+  clan_skill_level Int        @db.SmallInt
+  clan_experience  Int
+  clan_identifier  Bytes
+  statistics       Int[]
+  game             halo2_game @relation(fields: [game_id], references: [id], onDelete: Cascade)
+
+  @@id([game_id, team_index])
+  @@map("game_team")
+  @@schema("halo2")
+}
+
+model halo2_game_player {
+  game_id                     String                     @db.Uuid
+  player_index                Int                        @db.SmallInt
+  machine_index               Int                        @db.SmallInt
+  player_xuid                 Decimal                    @db.Decimal(20, 0)
+  player_identifier           Bytes
+  is_guest                    Boolean
+  player_name                 String                     @db.VarChar(32)
+  change_colors               Int[]
+  character_type              Int                        @db.SmallInt
+  foreground_emblem           Int                        @db.SmallInt
+  background_emblem           Int                        @db.SmallInt
+  emblem_flags                Int                        @db.SmallInt
+  clan_name                   String                     @db.VarChar(16)
+  clan_identifier             Bytes
+  team                        Int                        @db.SmallInt
+  handicap_level              Int                        @db.SmallInt
+  displayed_skill             Int                        @db.SmallInt
+  overall_skill               Int                        @db.SmallInt
+  is_griefer                  Boolean
+  bungienet_user_role         Int                        @db.SmallInt
+  hopper                      Int
+  hopper_adjusted_skill_level Int                        @db.SmallInt
+  hopper_skill_level          Int                        @db.SmallInt
+  hopper_experience           Int
+  standing                    Int                        @db.SmallInt
+  score                       Int
+  squad_nonce                 Bytes
+  kills                       Int
+  deaths                      Int
+  assists                     Int
+  betrayals                   Int
+  suicides                    Int
+  most_kills_in_a_row         Int
+  seconds_alive               Int
+  statistics                  Int[]
+  medals                      Int[]
+  game                        halo2_game                 @relation(fields: [game_id], references: [id], onDelete: Cascade)
+  weapons                     halo2_game_player_weapon[]
+  versus                      halo2_game_player_versus[]
+
+  @@id([game_id, player_index])
+  @@index([player_xuid])
+  @@index([player_name])
+  @@map("game_player")
+  @@schema("halo2")
+}
+
+model halo2_game_player_weapon {
+  game_id      String            @db.Uuid
+  player_index Int               @db.SmallInt
+  damage_type  Int               @db.SmallInt
+  kills        Int
+  deaths       Int
+  betrayals    Int
+  suicides     Int
+  shots_fired  Int
+  shots_hit    Int
+  headshots    Int
+  player       halo2_game_player @relation(fields: [game_id, player_index], references: [game_id, player_index], onDelete: Cascade)
+
+  @@id([game_id, player_index, damage_type])
+  @@map("game_player_weapon")
+  @@schema("halo2")
+}
+
+model halo2_game_player_versus {
+  game_id        String            @db.Uuid
+  player_index   Int               @db.SmallInt
+  opponent_index Int               @db.SmallInt
+  kills          Int
+  deaths         Int
+  player         halo2_game_player @relation(fields: [game_id, player_index], references: [game_id, player_index], onDelete: Cascade)
+
+  @@id([game_id, player_index, opponent_index])
+  @@map("game_player_versus")
+  @@schema("halo2")
+}
+
+model halo2_game_machine {
+  game_id            String     @db.Uuid
+  machine_index      Int        @db.SmallInt
+  machine_identifier Bytes
+  machine_id         Decimal    @db.Decimal(20, 0)
+  connected_to_host  Boolean
+  host               Boolean
+  initial_host       Boolean
+  voluntary_quit     Boolean
+  bandwidth_events   Int[]
+  game               halo2_game @relation(fields: [game_id], references: [id], onDelete: Cascade)
+
+  @@id([game_id, machine_index])
+  @@index([machine_id])
+  @@map("game_machine")
+  @@schema("halo2")
+}
+
+model halo2_game_event {
+  game_id         String     @db.Uuid
+  event_index     Int        @db.SmallInt
+  time            Int
+  event_type      Int        @db.SmallInt
+  /// The killer, carrier or scorer.
+  player_index    Int        @db.SmallInt
+  /// The player killed; -1 for carry and score events.
+  victim_index    Int        @db.SmallInt
+  /// The kill type, carry type or score type.
+  event_subtype   Int
+  /// Carry and score events only.
+  weapon_index    Int?
+  player_position Float[]
+  /// Kill events only.
+  victim_position Float[]
+  game            halo2_game @relation(fields: [game_id], references: [id], onDelete: Cascade)
+
+  @@id([game_id, event_index])
+  @@map("game_event")
+  @@schema("halo2")
+}
+
+model halo2_campaign_report {
+  id                      String                         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  uploaded_at             DateTime                       @default(now()) @db.Timestamp(6)
+  build_number            Int
+  campaign_id             Int
+  map_id                  Int
+  scenario_path           String                         @db.VarChar(260)
+  campaign_difficulty     Int                            @db.SmallInt
+  campaign_is_cooperative Boolean
+  players                 halo2_campaign_report_player[]
+
+  @@index([uploaded_at])
+  @@index([map_id])
+  @@map("campaign_report")
+  @@schema("halo2")
+}
+
+model halo2_campaign_report_player {
+  report_id             String                @db.Uuid
+  controller_index      Int                   @db.SmallInt
+  profile_name          String                @db.VarChar(32)
+  last_used_gamertag    String                @db.VarChar(16)
+  /// The last level finished on each difficulty, easiest first, as a map ID.
+  completed_solo_levels Int[]
+  controller_flags      Decimal               @db.Decimal(10, 0)
+  button_preset         Int                   @db.SmallInt
+  joystick_preset       Int                   @db.SmallInt
+  look_sensitivity      Int                   @db.SmallInt
+  change_colors         Int[]
+  character_type        Int                   @db.SmallInt
+  foreground_emblem     Int                   @db.SmallInt
+  background_emblem     Int                   @db.SmallInt
+  emblem_flags          Int                   @db.SmallInt
+  report                halo2_campaign_report @relation(fields: [report_id], references: [id], onDelete: Cascade)
+
+  @@id([report_id, controller_index])
+  @@index([last_used_gamertag])
+  @@map("campaign_report_player")
+  @@schema("halo2")
+}
+
+/// A cheater report a console sent: 'lch2' about itself, 'rch2' about another player.
+model halo2_web_event {
+  id                     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  uploaded_at            DateTime  @default(now()) @db.Timestamp(6)
+  build_number           Decimal   @db.Decimal(10, 0)
+  event_type             String    @db.VarChar(4)
+  event_version          Int
+  payload_version        Int
+  payload                Bytes
+  machine_id             Decimal?  @db.Decimal(20, 0)
+  game_instance          Decimal?  @db.Decimal(20, 0)
+  cheating_player_xuid   Decimal?  @db.Decimal(20, 0)
+  cheating_player_name   String?   @db.VarChar(32)
+  local_player_xuids     Decimal[] @db.Decimal(20, 0)
+  local_player_gamertags String[]
+
+  @@index([uploaded_at])
+  @@index([cheating_player_xuid])
+  @@index([machine_id])
+  @@map("web_event")
+  @@schema("halo2")
+}
+
+/// A player in `multiplayer_banned_player_listNNN.dat`. Any flag keeps them out of matchmaking.
+model halo2_banned_player {
+  player_xuid Decimal  @id @db.Decimal(20, 0)
+  ban_flags   Int
+  reason      String?
+  created_at  DateTime @default(now()) @db.Timestamp(6)
+
+  @@map("banned_player")
+  @@schema("halo2")
+}
+
+/// A console in `multiplayer_banned_machine_listNNN.dat`.
+model halo2_banned_machine {
+  machine_id Decimal  @id @db.Decimal(20, 0)
+  ban_flags  Int
+  reason     String?
+  created_at DateTime @default(now()) @db.Timestamp(6)
+
+  @@map("banned_machine")
+  @@schema("halo2")
+}
+
+/// A player's role in `bungienet_user.dat` (`e_bungienet_user`). Players without a row get no file.
+model halo2_bungienet_user {
+  player_xuid Decimal @id @db.Decimal(20, 0)
+  role        Int     @db.SmallInt
+
+  @@map("bungienet_user")
+  @@schema("halo2")
+}

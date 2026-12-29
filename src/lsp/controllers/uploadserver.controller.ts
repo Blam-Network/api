@@ -14,7 +14,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import { ApiBody, ApiConsumes, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import ILogger, { ILoggerSymbol } from 'src/ILogger';
 import { Halo3UploadService } from '../halo3/upload.service';
@@ -26,8 +26,39 @@ import { createReadStream, existsSync } from 'fs';
 import { stat } from 'fs/promises';
 import { DatamineUploadService } from '../services/datamineupload.service';
 import { HaloReachUploadService } from '../haloreach/upload.service';
+import { Halo2UploadService } from '../halo2/upload.service';
+import { isHalo2UploadMime } from '../halo2/constants';
+import { resolveWithin } from 'src/utils/safe-path';
 
 const HALO_UPLOAD_SUCCESS_RESPONSE = 'DONE';
+
+/**
+ * Halo 2's HTTP client does not parse headers: it finds "Content-Length: ", reads the number, and
+ * takes the body from four bytes past the end of that line. So Content-Length has to be the last
+ * header, the body has to be exactly "DONE", and the whole response has to fit in 512 bytes, or the
+ * game counts the upload as failed and sends it again. Express and Node add headers after
+ * Content-Length (ETag, Date, Connection), so this response is written out by hand.
+ */
+function sendHalo2UploadSuccess(res: Response) {
+  for (const name of res.getHeaderNames()) {
+    res.removeHeader(name);
+  }
+  res.sendDate = false;
+  res.statusCode = 200;
+  // Node appends its own Connection header after ours unless one is already set.
+  res.setHeader('Connection', 'close');
+  res.setHeader('Content-Type', 'text/plain');
+  res.setHeader('Content-Length', Buffer.byteLength(HALO_UPLOAD_SUCCESS_RESPONSE));
+  res.end(HALO_UPLOAD_SUCCESS_RESPONSE);
+}
+
+function sendUploadSuccess(res: Response, uploads: Express.Multer.File[]) {
+  if (uploads.some((upload) => isHalo2UploadMime(upload.mimetype))) {
+    sendHalo2UploadSuccess(res);
+  } else {
+    res.status(200).send(HALO_UPLOAD_SUCCESS_RESPONSE);
+  }
+}
 
 @ApiTags('Upload Server')
 @Controller('/upload_server')
@@ -37,6 +68,7 @@ export class UploadServerController {
     private readonly uploadService: UploadService,
     private readonly halo3UploadService: Halo3UploadService,
     private readonly haloReachUploadService: HaloReachUploadService,
+    private readonly halo2UploadService: Halo2UploadService,
     private readonly compressionService: CompressionService,
     private readonly datamineUploadService: DatamineUploadService,
   ) { }
@@ -58,6 +90,7 @@ export class UploadServerController {
       },
     },
   })
+  @ApiTags('Halo 2')
   @ApiTags('Halo 3')
   @ApiTags('Halo 3: ODST')
   @ApiTags('Halo: Reach')
@@ -78,7 +111,8 @@ export class UploadServerController {
   @UseInterceptors(FileInterceptor('upload'))
   async uploadStats(
     @UploadedFile() upload: Express.Multer.File | undefined,
-  ): Promise<typeof HALO_UPLOAD_SUCCESS_RESPONSE> {
+    @Res() res: Response,
+  ): Promise<void> {
     if (!upload) throw new BadRequestException();
 
     this.uploadService.handleDebug(upload);
@@ -89,12 +123,13 @@ export class UploadServerController {
       this.uploadService.storeUploadedFile(upload),
 
       // TITLES:
+      this.halo2UploadService.handleUpload(upload),
       this.halo3UploadService.handleUpload(upload),
       this.haloReachUploadService.handleUpload(upload),
       this.datamineUploadService.handleUpload(upload),
     ]);
 
-    return HALO_UPLOAD_SUCCESS_RESPONSE;
+    sendUploadSuccess(res, [upload]);
   }
 
   @ApiOperation({
@@ -114,6 +149,7 @@ export class UploadServerController {
       },
     },
   })
+  @ApiTags('Halo 2')
   @ApiTags('Halo 3')
   @ApiTags('Halo 3: ODST')
   @ApiTags('Halo: Reach')
@@ -134,12 +170,16 @@ export class UploadServerController {
   })
   @HttpCode(200)
   @Post('/upload.ashx')
-  @UseInterceptors(FileInterceptor('upload'))
+  @UseInterceptors(FilesInterceptor('upload'))
   async uploadDump(
     @UploadedFiles() uploads: Express.Multer.File[] | undefined,
-  ): Promise<typeof HALO_UPLOAD_SUCCESS_RESPONSE> {
+    @Res() res: Response,
+  ): Promise<void> {
     // sometimes this endpoint is just used to post headers.
-    if (!uploads) return HALO_UPLOAD_SUCCESS_RESPONSE;
+    if (!uploads || uploads.length === 0) {
+      sendUploadSuccess(res, []);
+      return;
+    }
 
     // This endpoint wants a swift response,
     // so we don't await this and respond while processing the uploaded data.
@@ -149,13 +189,14 @@ export class UploadServerController {
         this.uploadService.storeUploadedFile(upload),
 
         // TITLES:
+        this.halo2UploadService.handleUpload(upload),
         this.halo3UploadService.handleUpload(upload),
         this.haloReachUploadService.handleUpload(upload),
         this.datamineUploadService.handleUpload(upload),
       ])
     ));
 
-    return HALO_UPLOAD_SUCCESS_RESPONSE;
+    sendUploadSuccess(res, uploads);
   }
 
   @ApiOperation({
@@ -182,13 +223,13 @@ export class UploadServerController {
   @Get('/storage/default/*path')
   @ApiTags('Halo 3')
   async getStaticFile(
-    @Param('path') path: string,
+    @Param('path') path: string | string[],
     @Res({ passthrough: true }) res: Response,
   ) {
-    const filePath = join(process.cwd(), TITLE_STORAGE_FOLDER, 'tracked', '06481', 'default', ...path);
-    const fileName = basename(filePath);
+    const filePath = resolveWithin(join(process.cwd(), TITLE_STORAGE_FOLDER, 'tracked', '06481', 'default'), [path].flat());
+    if (!filePath || !existsSync(filePath)) throw new NotFoundException();
 
-    if (!existsSync(filePath)) throw new NotFoundException();
+    const fileName = basename(filePath);
 
     const stats = await stat(filePath);
 

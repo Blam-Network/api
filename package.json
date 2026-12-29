@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "@blamnetwork/blf": "^1.2.3",
-    "@blamnetwork/datamine": "^1.1.1",
+    "@blamnetwork/datamine": "^1.2.0",
     "@craftycodie/cstruct": "^2.0.2",
     "@faker-js/faker": "^8.4.1",
     "@nestjs/common": "^11.1.0",

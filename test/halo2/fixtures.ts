@@ -2,7 +2,7 @@
  * Builds the uploads Halo 2 sends, the way the game does: the struct is filled with 0xCD, then
  * every field is written in the order `game/game_lsp_statistics.h` declares it.
  */
-import { deflateSync } from 'zlib';
+import { deflateRawSync, deflateSync } from 'zlib';
 
 const tag = (text: string) =>
     ((text.charCodeAt(0) << 24) | (text.charCodeAt(1) << 16) | (text.charCodeAt(2) << 8) | text.charCodeAt(3)) >>> 0;
@@ -308,6 +308,7 @@ export function build_game_results(game: fixture_game) {
 }
 
 export type fixture_campaign = {
+    build_number?: number;
     campaign_id: number;
     map_id: number;
     scenario_path: string;
@@ -320,7 +321,7 @@ export function build_campaign_results(campaign: fixture_campaign) {
     const writer = new c_writer(827);
     writer.signature('bclc');
     writer.i32(1);
-    writer.i32(9809);
+    writer.i32(campaign.build_number ?? 9809);
     writer.i32(campaign.campaign_id);
     writer.i32(campaign.map_id);
     writer.string(campaign.scenario_path, 260);
@@ -354,13 +355,13 @@ export function build_campaign_results(campaign: fixture_campaign) {
 
 type fixture_local_player = { xuid: bigint; gamertag: string };
 
-function write_web_event(event_type: string, write_payload: (writer: c_writer) => void) {
+function write_web_event(event_type: string, build_number: number, write_payload: (writer: c_writer) => void) {
     const writer = new c_writer(0x21C);
     writer.buffer.fill(0);
     writer.signature('bnwe');
     writer.u16(1);
     writer.u16(1);
-    writer.u32(9809);
+    writer.u32(build_number);
     writer.signature(event_type);
     const payload_start = writer.offset;
     write_payload(writer);
@@ -383,8 +384,9 @@ export function build_remote_cheater_event(event: {
     cheater_name: string;
     machine_id: bigint;
     local_players: fixture_local_player[];
+    build_number?: number;
 }) {
-    return write_web_event('rch2', (writer) => {
+    return write_web_event('rch2', event.build_number ?? 9809, (writer) => {
         writer.u64(event.game_instance);
         writer.u64(event.cheater_xuid);
         writer.u32(0);
@@ -395,7 +397,7 @@ export function build_remote_cheater_event(event: {
 }
 
 export function build_local_cheater_event(event: { context: string; machine_id: bigint; local_players: fixture_local_player[] }) {
-    return write_web_event('lch2', (writer) => {
+    return write_web_event('lch2', 9809, (writer) => {
         write_local_players(writer, event.local_players);
         writer.string(event.context, 400);
         writer.u64(event.machine_id);
@@ -455,4 +457,65 @@ export function halo2_accepts_upload_response(response: Buffer): boolean | null 
         return null;
     }
     return text.substring(body_index, body_index + content_length) === 'DONE';
+}
+
+const crc32_table = Array.from({ length: 256 }, (_, index) => {
+    let crc = index;
+    for (let round = 0; round < 8; round++) {
+        crc = (crc & 1) ? ((crc >>> 1) ^ 0xEDB88320) : (crc >>> 1);
+    }
+    return crc >>> 0;
+});
+
+function crc32(data: Uint8Array) {
+    let crc = 0xFFFFFFFF;
+    for (const byte of data) {
+        crc = (crc >>> 8) ^ crc32_table[(crc ^ byte) & 0xFF];
+    }
+    return (~crc) >>> 0;
+}
+
+/** A zip archive of deflated entries, as the game's own `zipOpen` and `zipWriteInFileInZip` make one. */
+export function build_zip(entries: { name: string; data: Uint8Array }[]) {
+    const local_parts: Buffer[] = [];
+    const central_parts: Buffer[] = [];
+    let offset = 0;
+    for (const { name, data } of entries) {
+        const name_bytes = Buffer.from(name, 'latin1');
+        const compressed = deflateRawSync(data);
+        const checksum = crc32(data);
+
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034B50, 0);
+        local.writeUInt16LE(20, 4);  // version needed
+        local.writeUInt16LE(8, 8);   // deflate
+        local.writeUInt32LE(checksum, 14);
+        local.writeUInt32LE(compressed.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(name_bytes.length, 26);
+
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014B50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(8, 10);
+        central.writeUInt32LE(checksum, 16);
+        central.writeUInt32LE(compressed.length, 20);
+        central.writeUInt32LE(data.length, 24);
+        central.writeUInt16LE(name_bytes.length, 28);
+        central.writeUInt32LE(offset, 42);
+
+        local_parts.push(local, name_bytes, compressed);
+        central_parts.push(central, name_bytes);
+        offset += local.length + name_bytes.length + compressed.length;
+    }
+
+    const central_directory = Buffer.concat(central_parts);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054B50, 0);
+    end.writeUInt16LE(entries.length, 8);
+    end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(central_directory.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...local_parts, central_directory, end]);
 }

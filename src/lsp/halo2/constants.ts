@@ -1,6 +1,9 @@
 /** Halo 2's title ID, as title and user storage paths spell it. */
 export const HALO2_TITLE_ID_HEX = '4d530064';
 
+/** The only build whose uploads are read: 02.09.27.09809, the last Xbox title update. */
+export const HALO2_BUILD_NUMBER = 9809;
+
 export const HALO2_UPLOAD_MIME_PREFIX = 'application/x-halo2';
 
 export const HALO2_UPLOAD_MIME_TYPES = {

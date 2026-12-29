@@ -5,8 +5,52 @@ import {
     build_remote_cheater_event,
     type fixture_game,
 } from '../../../test/halo2/fixtures';
+import { c } from '@craftycodie/cstruct';
 import { k_game_results_statistic } from './constants';
-import { read_halo2_campaign_results, read_halo2_game_results, read_halo2_web_event } from './webstats';
+import {
+    s_game_results_event,
+    s_lsp_campaign_level_complete_results,
+    s_lsp_game_results,
+    s_lsp_game_results_machine_bandwidth_event_counters,
+    s_network_web_event,
+    s_network_web_event_local_payload,
+    s_network_web_event_remote_payload,
+} from './v02_09_27_09809';
+import {
+    counted,
+    read_halo2_campaign_results,
+    read_halo2_game_results,
+    read_halo2_web_event,
+    xuid_is_guest,
+} from './webstats';
+
+describe('struct layouts', () => {
+    it('match the sizes and offsets the game asserts for its game results', () => {
+        expect(c.sizeof(s_lsp_game_results)).toBe(0x152F4);
+        expect(c.offsetof(s_lsp_game_results, 'unknown6')).toBe(0x6);
+        expect(c.offsetof(s_lsp_game_results, 'end_signature')).toBe(0x150B8);
+        expect(c.offsetof(s_lsp_game_results, 'machine_bandwidth_event_counters')).toBe(0x150C0);
+        expect(c.sizeof(s_lsp_game_results_machine_bandwidth_event_counters)).toBe(0x12);
+        expect(c.offsetof(s_lsp_game_results, 'machine_ids')).toBe(0x151E8);
+        expect(c.offsetof(s_lsp_game_results, 'player_squad_nonces')).toBe(0x15270);
+    });
+
+    it('keep the compiler alignment of a game results event', () => {
+        expect(c.sizeof(s_game_results_event)).toBe(36);
+        expect(c.offsetof(s_game_results_event, 'data')).toBe(4);
+        expect(c.offsetof(s_game_results_event, 'time')).toBe(32);
+    });
+
+    it('match the sizes the game asserts for its web events', () => {
+        expect(c.sizeof(s_network_web_event)).toBe(0x21C);
+        expect(c.sizeof(s_network_web_event_local_payload)).toBe(0x208);
+        expect(c.sizeof(s_network_web_event_remote_payload)).toBe(0xCC);
+    });
+
+    it('give the campaign results their packed size', () => {
+        expect(c.sizeof(s_lsp_campaign_level_complete_results)).toBe(827);
+    });
+});
 
 const GAME: fixture_game = {
     hopper_identifier: 7,
@@ -68,13 +112,13 @@ describe('read_halo2_game_results', () => {
         expect(results.version).toBe(6);
         expect(results.build_number).toBe(9809);
         expect(results.hopper_identifier).toBe(7);
-        expect(results.hopper_names).toHaveLength(9);
-        expect(results.hopper_names[0]).toBe('Team Slayer');
+        expect(results.hopper_name).toHaveLength(9);
+        expect(results.hopper_name[0]).toBe('Team Slayer');
         expect(results.hopper_ranked).toBe(true);
         expect(results.game_instance).toBe(0xFEDCBA9876543210n);
-        expect(results.game_variant).toEqual({
-            name: 'Team Slayer BR',
-            game_engine_index: 2,
+        expect(results.game_variant.name).toBe('Team Slayer BR');
+        expect(results.game_variant.game_engine_index).toBe(2);
+        expect(results.game_variant.universal_variant).toMatchObject({
             round_setting: 1,
             score_to_win_round: 50,
             round_time_limit: 720,
@@ -97,18 +141,18 @@ describe('read_halo2_game_results', () => {
             [true, false, false, true, ...Array(12).fill(false)]);
 
         const [one, , , two] = results.players;
-        expect(one.identifier.xuid).toBe(0x0009000000000001n);
-        expect(one.identifier.is_guest).toBe(false);
+        expect(one.identifier.userid).toBe(0x0009000000000001n);
+        expect(xuid_is_guest(one.identifier)).toBe(false);
         expect(one.configuration.name).toBe('Player One');
-        expect(one.configuration.appearance.change_colors).toEqual([1, 2, 3, 4]);
+        expect(one.configuration.appearance.colors).toEqual([1, 2, 3, 4]);
         expect(one.configuration.appearance.foreground_emblem_index).toBe(12);
         expect(one.configuration.clan_name).toBe('clan');
         expect(one.configuration.displayed_skill).toBe(17);
         expect(one.configuration.hopper_experience).toBe(2100);
         expect(one.score).toBe(25);
 
-        expect(two.identifier.xuid).toBe(0x0009000000000002n);
-        expect(two.identifier.is_guest).toBe(true);
+        expect(two.identifier.userid).toBe(0x0009000000000002n);
+        expect(xuid_is_guest(two.identifier)).toBe(true);
         expect(two.configuration.name).toBe('Player Two(1)');
         expect(two.machine_index).toBe(1);
         expect(two.configuration.team_index).toBe(1);
@@ -117,22 +161,27 @@ describe('read_halo2_game_results', () => {
 
     it('reads statistics, medals, damage and versus', () => {
         const one = results.statistics.player[0];
-        expect(one.statistics).toHaveLength(45);
-        expect(one.statistics[k_game_results_statistic.kills]).toBe(25);
-        expect(one.statistics[k_game_results_statistic.deaths]).toBe(10);
-        expect(one.statistics[k_game_results_statistic.territories_lost]).toBe(3);
-        expect(one.medals).toHaveLength(32);
-        expect(one.medals[0]).toBe(4);
-        expect(one.medals[31]).toBe(1);
+        const statistics = counted(one.statistics, one.statistic_count);
+        expect(statistics).toHaveLength(45);
+        expect(statistics[k_game_results_statistic.kills]).toBe(25);
+        expect(statistics[k_game_results_statistic.deaths]).toBe(10);
+        expect(statistics[k_game_results_statistic.territories_lost]).toBe(3);
+        const medals = counted(one.medals, one.medal_count);
+        expect(medals).toHaveLength(32);
+        expect(medals[0]).toBe(4);
+        expect(medals[31]).toBe(1);
 
-        expect(one.damage).toHaveLength(45);
-        expect(one.damage[10]).toEqual({ valid: true, statistics: [20, 8, 0, 1, 300, 150, 12] });
-        expect(one.damage[44]).toEqual({ valid: true, statistics: [1, 0, 0, 0, 0, 0, 0] });
-        expect(one.damage[11].valid).toBe(false);
+        const damage = counted(one.damage, one.damage_count);
+        expect(damage).toHaveLength(45);
+        expect(damage[10].valid).toBe(true);
+        expect(damage[10].statistics.slice(0, 7)).toEqual([20, 8, 0, 1, 300, 150, 12]);
+        expect(damage[44].valid).toBe(true);
+        expect(damage[44].statistics.slice(0, 7)).toEqual([1, 0, 0, 0, 0, 0, 0]);
+        expect(damage[11].valid).toBe(false);
 
-        expect(results.statistics.player_vs_player[0][3]).toEqual({ kills: 25, deaths: 10 });
-        expect(results.statistics.player_vs_player[3][0]).toEqual({ kills: 10, deaths: 25 });
-        expect(results.statistics.team[0][k_game_results_statistic.kills]).toBe(25);
+        expect(results.statistics.player_vs_player[0][3].statistics).toEqual([25, 10]);
+        expect(results.statistics.player_vs_player[3][0].statistics).toEqual([10, 25]);
+        expect(results.statistics.team[0].statistics[k_game_results_statistic.kills]).toBe(25);
     });
 
     it('reads teams, machines and events', () => {
@@ -143,21 +192,22 @@ describe('read_halo2_game_results', () => {
         expect([...results.machines[0].identifier]).toEqual([0, 0x50, 0xF2, 1, 2, 3]);
         expect(results.machines[0].host).toBe(true);
         expect(results.machine_ids[1]).toBe(0xFA00000000005678n);
-        expect(results.machine_bandwidth_event_counters[0]).toEqual([1, 2, 3, 4, 5]);
+        expect(results.machine_bandwidth_event_counters[0].counters).toEqual([1, 2, 3, 4, 5]);
         expect([...results.player_squad_nonces[0]]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
 
-        const [kill, score, none] = results.events;
+        const [kill, score, none] = results.events.events;
         expect(kill.type).toBe(1);
         expect(kill.time).toBe(120);
         expect(kill.player_references).toEqual([0, 3]);
-        expect(kill.kill).toEqual({
+        expect(kill.data.kill).toEqual({
             killer_position: { x: 1.5, y: 2.5, z: 3.5 },
             dead_position: { x: -4, y: -5, z: -6 },
             kill_type: 9,
         });
         expect(score.type).toBe(3);
         expect(score.time).toBe(300);
-        expect(score.carry_or_score).toEqual({ position: { x: 7, y: 8, z: 9 }, weapon_index: 11, type: 1 });
+        expect(score.data.score).toEqual({ position: { x: 7, y: 8, z: 9 }, weapon_index: 11, type: 1 });
+        expect(score.data.carry).toEqual(score.data.score);
         expect(none.type).toBe(0);
     });
 
@@ -169,7 +219,7 @@ describe('read_halo2_game_results', () => {
         broken[0x150B8] ^= 0xFF;
         const result = read_halo2_game_results(broken);
         expect(result.ok).toBe(false);
-        expect(!result.ok && result.error).toContain("'egrs'");
+        expect(!result.ok && result.error).toContain('end_signature');
     });
 });
 
@@ -195,13 +245,13 @@ describe('read_halo2_campaign_results', () => {
         expect(read.value.campaign_difficulty).toBe(3);
         expect(read.value.campaign_is_cooperative).toBe(true);
         expect(read.value.player_profiles.map((profile) => profile.name)).toEqual(['Chief', '', 'Guest', '']);
-        expect(read.value.player_profiles[0]).toEqual({
+        expect(read.value.player_profiles[0]).toMatchObject({
             name: 'Chief',
             last_used_gamertag: 'Player One',
             completed_solo_levels: [801, 801, 301, 105],
             controller_settings: { flags: 9, button_preset: 1, joystick_preset: 2, look_sensitivity: 3 },
             appearance: {
-                change_colors: [4, 5, 6, 7],
+                colors: [4, 5, 6, 7],
                 character_type: 0,
                 foreground_emblem_index: 8,
                 background_emblem_index: 9,
@@ -231,10 +281,10 @@ describe('read_halo2_web_event', () => {
         expect(read.value.payload).toHaveLength(0x208);
         expect(read.value.local_cheater).toBeNull();
         expect(read.value.remote_cheater?.game_instance).toBe(41n);
-        expect(read.value.remote_cheater?.cheating_player_xuid.xuid).toBe(0x0009000000000042n);
+        expect(read.value.remote_cheater?.cheating_player_xuid.userid).toBe(0x0009000000000042n);
         expect(read.value.remote_cheater?.cheating_player_display_name).toBe('Cheater');
         expect(read.value.remote_cheater?.machine_id).toBe(0xFA00000000001234n);
-        expect(read.value.remote_cheater?.local_players.map((player) => player.gamertag)).toEqual(['Player One']);
+        expect(read.value.remote_cheater?.local_players.map((player) => player.gamertag)).toEqual(['Player One', '', '', '']);
     });
 
     it('reads a local cheater report', () => {
@@ -251,8 +301,8 @@ describe('read_halo2_web_event', () => {
         expect(read.value.event_type).toBe('lch2');
         expect(read.value.remote_cheater).toBeNull();
         expect(read.value.local_cheater?.machine_id).toBe(7n);
-        expect(read.value.local_cheater?.local_players.map((player) => player.xuid.xuid)).toEqual(
-            [0x0009000000000001n, 0x0009000000000002n]);
+        expect(read.value.local_cheater?.local_players.map((player) => player.xuid.userid)).toEqual(
+            [0x0009000000000001n, 0x0009000000000002n, 0n, 0n]);
         expect(Buffer.from(read.value.local_cheater!.context).toString('latin1').replace(/\0+$/, '')).toBe('I am a test buffer.');
     });
 });

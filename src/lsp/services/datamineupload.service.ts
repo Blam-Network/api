@@ -6,7 +6,10 @@ import {
     date_from_filetime,
     datamine_record_format_text,
     e_datamine_parameter_type,
+    log_category_split,
+    read_datamine_file,
     read_datamine_upload,
+    type s_data_mine_header,
     type s_datamine_file,
     type s_datamine_parameter,
     type s_datamine_record,
@@ -14,12 +17,27 @@ import {
 import { PrismaService } from "src/db/prisma.service";
 import ILogger, { ILoggerSymbol } from "src/ILogger";
 import { UPLOADS_FOLDER } from "src/constants";
+import { HALO2_UPLOAD_MIME_TYPES } from "../halo2/constants";
+import {
+    halo2_data_mine_file_index,
+    halo2_data_mine_session_start_date,
+    k_halo2_data_mine_file_record_capacity,
+    looks_like_zip,
+    read_halo2_data_mine_archive,
+} from "../halo2/datamine-archive";
 
 const DATAMINE_MIME_TYPE = 'application/x-bungie-datamine';
 const DATAMINE_QUEUE_FOLDER = join(UPLOADS_FOLDER, 'datamine-queue');
 const MAX_CONCURRENT = 2;
 const MAX_QUEUED = 32;
 const INSERT_BATCH_SIZE = 500;
+
+/**
+ * What a queued upload is: the one-file zip the later games post as datamine, or an archive from
+ * Halo 2's debug uploads, which may hold `.dmd` data files.
+ */
+type t_queued_upload_kind = 'datamine' | 'halo2_archive';
+type s_queued_upload = { path: string; kind: t_queued_upload_kind };
 
 /** The zipped upload's `compressed.dat`, parsed. */
 async function readDatamineZip(path: string): Promise<s_datamine_file> {
@@ -61,7 +79,7 @@ function parameterValues(parameter: s_datamine_parameter): { numericValue?: stri
 
 @Injectable()
 export class DatamineUploadService implements OnModuleInit {
-    private readonly queue: string[] = [];
+    private readonly queue: s_queued_upload[] = [];
     private running = 0;
     private inflight = 0;
 
@@ -74,14 +92,24 @@ export class DatamineUploadService implements OnModuleInit {
         await mkdir(join(process.cwd(), DATAMINE_QUEUE_FOLDER), { recursive: true });
     }
 
-    private isDatamineUpload = (
+    private uploadKind = (
         upload: Express.Multer.File
-    ) => upload.mimetype === DATAMINE_MIME_TYPE
+    ): t_queued_upload_kind | null => {
+        if (upload.mimetype === DATAMINE_MIME_TYPE) {
+            return 'datamine';
+        }
+        // Crash archives and core dumps arrive under the same type; only a zip can hold data files.
+        if (upload.mimetype === HALO2_UPLOAD_MIME_TYPES.UPLOAD && looks_like_zip(upload.buffer)) {
+            return 'halo2_archive';
+        }
+        return null;
+    }
 
     public handleUpload = async (
         upload: Express.Multer.File
     ) => {
-        if (!this.isDatamineUpload(upload)) {
+        const kind = this.uploadKind(upload);
+        if (!kind) {
             return;
         }
 
@@ -100,15 +128,15 @@ export class DatamineUploadService implements OnModuleInit {
             return;
         }
 
-        this.queue.push(path);
+        this.queue.push({ path, kind });
         this.pump();
     }
 
     private pump() {
         while (this.running < MAX_CONCURRENT && this.queue.length > 0) {
-            const path = this.queue.shift()!;
+            const { path, kind } = this.queue.shift()!;
             this.running++;
-            this.processQueuedFile(path)
+            (kind === 'halo2_archive' ? this.processHalo2Archive(path) : this.processQueuedFile(path))
                 .catch((error) => {
                     this.logger.error(`[DatamineUpload] Error processing datamine file: ${error}`);
                 })
@@ -133,14 +161,55 @@ export class DatamineUploadService implements OnModuleInit {
             this.logger.error(`[DatamineUpload] Unsupported datamine file: ${error}`);
             return;
         }
-        const records = datamineRecords(datamineFile);
-        const sessionStartDate = date_from_filetime(datamineFile.header.session_start_date);
+        await this.storeRecords(
+            datamineFile.header,
+            date_from_filetime(datamineFile.header.session_start_date),
+            datamineRecords(datamineFile),
+        );
+    }
 
+    /**
+     * Halo 2's records are not numbered and its data files do not say when the session began, so
+     * both are worked out here: a record is numbered by its file's index and its place in the
+     * file, and the session's start comes from its ID. Uploading a file again changes nothing.
+     * Its network events keep their categories only as the start of the text ("networking:session: ...").
+     */
+    private async processHalo2Archive(path: string) {
+        let files: Awaited<ReturnType<typeof read_halo2_data_mine_archive>>;
+        try {
+            files = await read_halo2_data_mine_archive(await readFile(path));
+        } catch (error) {
+            this.logger.warn(`[DatamineUpload] Could not open Halo 2 archive: ${error}`);
+            return;
+        }
+
+        for (const { name, data } of files) {
+            try {
+                const datamineFile = read_datamine_file(data, { layout: 'halo2' });
+                const firstIndex = halo2_data_mine_file_index(name) * k_halo2_data_mine_file_record_capacity;
+                await this.storeRecords(
+                    datamineFile.header,
+                    halo2_data_mine_session_start_date(datamineFile.header.sessionid) ?? new Date(0),
+                    datamineRecords(datamineFile).map((record, index) => ({
+                        ...record,
+                        event_index: firstIndex + index,
+                        categories: record.categories.length > 0
+                            ? record.categories
+                            : log_category_split(record.event_name).categories,
+                    })),
+                );
+            } catch (error) {
+                this.logger.error(`[DatamineUpload] Could not store Halo 2 data mine file '${name}': ${error}`);
+            }
+        }
+    }
+
+    private async storeRecords(header: s_data_mine_header, sessionStartDate: Date, records: s_datamine_record[]) {
         await this.prisma.$transaction(async (tx) => {
             let session = await tx.datamine_session.findUnique({
                 where: {
                     sessionid_session_start_date: {
-                        sessionid: datamineFile.header.sessionid,
+                        sessionid: header.sessionid,
                         session_start_date: sessionStartDate,
                     },
                 },
@@ -149,11 +218,11 @@ export class DatamineUploadService implements OnModuleInit {
             if (!session) {
                 session = await tx.datamine_session.create({
                     data: {
-                        sessionid: datamineFile.header.sessionid,
-                        build_string: datamineFile.header.build_string,
-                        build_number: datamineFile.header.build_number,
-                        systemid: datamineFile.header.systemid,
-                        title: datamineFile.header.title,
+                        sessionid: header.sessionid,
+                        build_string: header.build_string,
+                        build_number: header.build_number,
+                        systemid: header.systemid,
+                        title: header.title,
                         session_start_date: sessionStartDate,
                     },
                 });

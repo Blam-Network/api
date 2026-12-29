@@ -4,6 +4,7 @@
  */
 import { INestApplication, MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { encode_datamine_file } from '@blamnetwork/datamine/events';
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { connect } from 'net';
 import { join } from 'path';
@@ -32,6 +33,7 @@ import {
     build_game_results,
     build_halo2_upload_request,
     build_remote_cheater_event,
+    build_zip,
     halo2_accepts_upload_response,
     wrap_webstats_upload,
 } from './fixtures';
@@ -41,6 +43,17 @@ type call = { model: string; method: string; args: any };
 function fake_prisma() {
     const calls: call[] = [];
     const rows: Record<string, any[]> = {};
+    const datamine_sessions: any[] = [];
+    const datamine_session = {
+        findUnique: async ({ where: { sessionid_session_start_date: key } }: any) =>
+            datamine_sessions.find((session) => session.sessionid === key.sessionid
+                && session.session_start_date.getTime() === key.session_start_date.getTime()) ?? null,
+        create: async ({ data }: any) => {
+            const session = { id: `session-${datamine_sessions.length}`, ...data };
+            datamine_sessions.push(session);
+            return session;
+        },
+    };
     const model = (name: string) => ({
         deleteMany: async (args: any) => { calls.push({ model: name, method: 'deleteMany', args }); return { count: 0 }; },
         create: async (args: any) => { calls.push({ model: name, method: 'create', args }); return { id: `${name}-id` }; },
@@ -58,8 +71,14 @@ function fake_prisma() {
         halo2_banned_player: model('halo2_banned_player'),
         halo2_banned_machine: model('halo2_banned_machine'),
         halo2_bungienet_user: model('halo2_bungienet_user'),
+        datamine_session,
+        datamine_event: model('datamine_event'),
+        datamine_event_parameter: model('datamine_event_parameter'),
     };
-    return { calls, rows, client: { ...models, $transaction: async (run: (tx: typeof models) => unknown) => run(models) } };
+    return {
+        calls, rows, datamine_sessions,
+        client: { ...models, $transaction: async (run: (tx: typeof models) => unknown) => run(models) },
+    };
 }
 
 /** A Prisma `Decimal`, as far as the storage service uses one. */
@@ -123,7 +142,7 @@ describe('Halo 2 LSP', () => {
                 },
                 { provide: Halo3UploadService, useValue: other_title() },
                 { provide: HaloReachUploadService, useValue: other_title() },
-                { provide: DatamineUploadService, useValue: other_title() },
+                DatamineUploadService,
                 { provide: Halo3PopulationService, useValue: {} },
                 { provide: HaloReachPopulationService, useValue: {} },
                 { provide: Halo3UserService, useValue: {} },
@@ -144,6 +163,7 @@ describe('Halo 2 LSP', () => {
     beforeEach(() => {
         prisma.calls.length = 0;
         stored.length = 0;
+        Object.values(logger).forEach((method) => method.mockClear());
     });
 
     const created = (model: string) => prisma.calls.find((call) => call.model === model && call.method === 'create')?.args.data;
@@ -296,6 +316,38 @@ describe('Halo 2 LSP', () => {
             logger.warn.mockClear();
         });
 
+        it('skips uploads from any build but 9809', async () => {
+            const game = build_game_results({
+                build_number: 9808, game_instance: 1n, variant_name: 'Slayer', game_engine_index: 2, map_id: 80,
+                scenario_path: 'scenarios\\multi\\lockout\\lockout', start_time: 1_100_000_000, finish_time: 1_100_000_600,
+                players: { 0: { xuid: 0x0009000000000001n, name: 'Player One', machine_index: 0, team_index: 0, standing: 0, score: 1 } },
+                teams: {}, machines: { 0: { identifier: [0, 0x50, 0xF2, 1, 2, 3], machine_id: 1n, host: true } },
+            });
+            const campaign = build_campaign_results({
+                build_number: 9808, campaign_id: 1, map_id: 301, scenario_path: 'scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa',
+                difficulty: 1, cooperative: false, profiles: { 0: { name: 'Chief', gamertag: 'Player One', completed_solo_levels: [0, 0, 0, 0] } },
+            });
+            const event = build_remote_cheater_event({
+                build_number: 9808, game_instance: 41n, cheater_xuid: 0x0009000000000042n, cheater_name: 'Cheater', machine_id: 1n,
+                local_players: [{ xuid: 0x0009000000000001n, gamertag: 'Player One' }],
+            });
+
+            for (const [content_type, upload, what] of [
+                ['application/x-halo2pcr', game, 'game results'],
+                ['application/x-halo2campaign', campaign, 'campaign results'],
+                ['application/x-halo2event', event, 'web event'],
+            ] as const) {
+                logger.warn.mockClear();
+                const response = await send(port, build_halo2_upload_request('/upload_server/stats.ashx', content_type, wrap_webstats_upload(upload)));
+                expect(halo2_accepts_upload_response(response)).toBe(true);
+
+                await until(() => logger.warn.mock.calls.length > 0);
+                expect(logger.warn.mock.calls[0][0]).toBe(`[UPLOAD] Received Halo 2 ${what} from unsupported build 9808, skipping.`);
+            }
+            expect(prisma.calls).toHaveLength(0);
+            logger.warn.mockClear();
+        });
+
         it('leaves the reply to the other titles as it was', async () => {
             const response = await send(port, build_halo2_upload_request(
                 '/upload_server/stats.ashx', 'application/x-halo3-multi', Buffer.from('not a real report')));
@@ -310,7 +362,7 @@ describe('Halo 2 LSP', () => {
 
     describe('POST /upload_server/upload.ashx', () => {
         it('keeps a Halo 2 debug upload and answers the way Halo 2 needs', async () => {
-            const archive = Buffer.from('PK\x03\x04 pretend crash archive');
+            const archive = Buffer.from('MDMP pretend crash dump');
             const response = await send(port, build_halo2_upload_request(
                 '/upload_server/upload.ashx', 'application/x-halo2upload', archive, {
                     filename: 'Tue_03202007_201428_0050F2010203#crash_file_archive.zip',
@@ -328,6 +380,116 @@ describe('Halo 2 LSP', () => {
             expect(stored[0].mimetype).toBe('application/x-halo2upload');
             expect(stored[0].originalname).toBe('Tue_03202007_201428_0050F2010203#crash_file_archive.zip');
             expect(stored[0].buffer.equals(archive)).toBe(true);
+        });
+
+        describe('data mine archives', () => {
+            // A FILETIME counts 100 ns ticks from 1601.
+            const FILETIME_2007_03_20_20_15 = (BigInt(Date.UTC(2007, 2, 20, 20, 15, 0)) + 11_644_473_600_000n) * 10_000n;
+            const header = (sessionid: string) => ({
+                layout: 'halo2' as const, byte_order: 'little' as const, sessionid, title: 'halo2',
+                build_string: '02.09.27.09809', build_number: 9809, systemid: '0050F2010203', session_start_date: 0n,
+            });
+            const network_event = (level: number, text: string) => ({
+                kind: 'event' as const,
+                record: {
+                    priority: level, event_name: text, parameter_signature: '', event_index: -1,
+                    game_info: { game_instance: 77n, map: '' }, event_date: FILETIME_2007_03_20_20_15, categories: [], parameters: [],
+                },
+            });
+            const data_file = (sessionid: string, texts: string[]) => Buffer.from(encode_datamine_file({
+                encoding: 'utf8', header: header(sessionid), records: texts.map((text) => network_event(3, text)),
+            }));
+            const upload_archive = (archive: Buffer, name: string) => send(port, build_halo2_upload_request(
+                '/upload_server/upload.ashx', 'application/x-halo2upload', archive, { filename: `${SESSION}#${name}` }));
+            const events_stored = () => prisma.calls
+                .filter((call) => call.model === 'datamine_event' && call.method === 'createMany')
+                .flatMap((call) => call.args.data);
+
+            const SESSION = 'Tue_03202007_2014280050F2010203';
+            const STALE_SESSION = 'Mon_03192007_0900000050F2010203';
+            const archive = () => build_zip([
+                { name: `${SESSION}_0.dmd`, data: data_file(SESSION, ['networking:session: first', 'webstats: second']) },
+                { name: 'geometry_stabbed.txt_0', data: Buffer.from('not a data file') },
+                { name: `${SESSION}_1.dmd`, data: data_file(SESSION, ['no category here']) },
+                { name: `${STALE_SESSION}_4.zip`, data: build_zip([{ name: `${STALE_SESSION}_3.dmd`, data: data_file(STALE_SESSION, ['online:stats: stale']) }]) },
+            ]);
+
+            beforeEach(() => {
+                prisma.datamine_sessions.length = 0;
+            });
+
+            it('stores the events of every data file in the archive', async () => {
+                expect(halo2_accepts_upload_response(await upload_archive(archive(), `${SESSION}_2.zip`))).toBe(true);
+
+                await until(() => events_stored().length === 4);
+                no_warnings();
+
+                expect(prisma.datamine_sessions).toEqual([
+                    {
+                        id: 'session-0', sessionid: SESSION, build_string: '02.09.27.09809', build_number: 9809,
+                        systemid: '0050F2010203', title: 'halo2', session_start_date: new Date('2007-03-20T20:14:28Z'),
+                    },
+                    {
+                        id: 'session-1', sessionid: STALE_SESSION, build_string: '02.09.27.09809', build_number: 9809,
+                        systemid: '0050F2010203', title: 'halo2', session_start_date: new Date('2007-03-19T09:00:00Z'),
+                    },
+                ]);
+                expect(events_stored().map((event) => [event.session_id, event.event_index, event.message, event.categories])).toEqual([
+                    ['session-0', 0, 'networking:session: first', ['networking', 'session']],
+                    ['session-0', 1, 'webstats: second', ['webstats']],
+                    ['session-0', 0x100000, 'no category here', []],
+                    ['session-1', 3 * 0x100000, 'online:stats: stale', ['online', 'stats']],
+                ]);
+                expect(events_stored()[0]).toMatchObject({
+                    priority: 3, game_instance: '77', map: '', event_date: new Date('2007-03-20T20:15:00Z'),
+                });
+            });
+
+            it('numbers the events the same when the archive is uploaded again', async () => {
+                await upload_archive(archive(), `${SESSION}_2.zip`);
+                await until(() => events_stored().length === 4);
+                const first = events_stored().map((event) => [event.session_id, event.event_index]);
+
+                prisma.calls.length = 0;
+                await upload_archive(archive(), `${SESSION}_2.zip`);
+                await until(() => events_stored().length === 4);
+                no_warnings();
+
+                expect(prisma.datamine_sessions).toHaveLength(2);
+                expect(events_stored().map((event) => [event.session_id, event.event_index])).toEqual(first);
+            });
+
+            it('stores nothing from an archive without data files, or from a file that is not an archive', async () => {
+                await upload_archive(build_zip([{ name: 'minidump.dmp', data: Buffer.from('MDMP') }]), 'crash_file_archive.zip');
+                await upload_archive(Buffer.from('core dump, not a zip'), 'core.bin');
+                await until(() => stored.length === 2);
+                await new Promise((resolve) => setTimeout(resolve, 200));
+
+                no_warnings();
+                expect(prisma.datamine_sessions).toHaveLength(0);
+                expect(prisma.calls).toHaveLength(0);
+            });
+
+            it('gives up on an archive that does not open', async () => {
+                await upload_archive(Buffer.from('PK\x03\x04 cut short'), `${SESSION}_2.zip`);
+
+                await until(() => logger.warn.mock.calls.length > 0);
+                expect(logger.warn.mock.calls[0][0]).toContain('Could not open Halo 2 archive');
+                expect(prisma.calls).toHaveLength(0);
+            });
+
+            it('skips a data file it cannot read and stores the rest', async () => {
+                await upload_archive(build_zip([
+                    { name: `${SESSION}_0.dmd`, data: Buffer.from('this is not a data mine file') },
+                    { name: `${SESSION}_1.dmd`, data: data_file(SESSION, ['networking:session: kept']) },
+                ]), `${SESSION}_2.zip`);
+
+                await until(() => events_stored().length === 1);
+                expect(events_stored()[0]).toMatchObject({ event_index: 0x100000, message: 'networking:session: kept' });
+                expect(logger.error).toHaveBeenCalledTimes(1);
+                expect(logger.error.mock.calls[0][0]).toContain(`Could not store Halo 2 data mine file '${SESSION}_0.dmd'`);
+                logger.error.mockClear();
+            });
         });
 
         it('keeps every file of a request that carries several', async () => {

@@ -11,9 +11,10 @@ import {
   Get,
   Param,
   NotFoundException,
+  NotImplementedException,
   StreamableFile,
 } from '@nestjs/common';
-import { ApiBody, ApiConsumes, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import { ApiBody, ApiConsumes, ApiHeader, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import ILogger, { ILoggerSymbol } from 'src/ILogger';
@@ -239,5 +240,72 @@ export class UploadServerController {
     res.set('Cache-Control', 'no-cache');
 
     return new StreamableFile(createReadStream(filePath), {disposition: `filename=${fileName}`});
+  }
+
+  @ApiOperation({
+    summary: 'New Shared File',
+    description: "Starts a shared file upload. Shared files are an early version of the File Share, seen in the September 2006 Halo 3 playtest build (05241.06.09.21.1534.first_playtest), which can upload files but not download them. \
+      The game uploads its saved film after a multiplayer game, or any file queued from the console. \
+      It expects the server's name for the file as plain text, and renames its own copy to '<name>.uploading', which has to fit in 42 characters.",
+    deprecated: true, // Deprecated to denote not implemented.
+    responses: {
+      '501': { description: 'Not implemented' },
+    },
+  })
+  @ApiTags('File Share')
+  @ApiTags('Halo 3')
+  @Get('/sharedfiles/newupload.ashx')
+  async newSharedFile() {
+    throw new NotImplementedException();
+  }
+
+  @ApiOperation({
+    summary: 'Get Shared File Upload Progress',
+    description: "Asks how much of a shared file the server already has, so that an interrupted upload can be resumed. The game calls this after a failed upload, before it tries again. \
+      It expects the number of bytes received so far as plain text.",
+    deprecated: true, // Deprecated to denote not implemented.
+    responses: {
+      '501': { description: 'Not implemented' },
+    },
+  })
+  @ApiTags('File Share')
+  @ApiTags('Halo 3')
+  @ApiQuery({ name: 'filename', type: 'string', description: "The name returned by 'newupload.ashx'." })
+  @Get('/sharedfiles/getuploadprogress.ashx')
+  async getSharedFileUploadProgress() {
+    throw new NotImplementedException();
+  }
+
+  @ApiOperation({
+    summary: 'Upload Shared File',
+    description: `Uploads a shared file, or the rest of one when resuming. The file is a compressed BLF file named '<name>.blf', with the mime type 'application/x-halo3sharedfile'. The game expects the response '${HALO_UPLOAD_SUCCESS_RESPONSE}'.`,
+    deprecated: true, // Deprecated to denote not implemented.
+    responses: {
+      '501': { description: 'Not implemented' },
+    },
+  })
+  @ApiTags('File Share')
+  @ApiTags('Halo 3')
+  @ApiConsumes('multipart/form-data')
+  @ApiHeader({
+    name: 'Start-Position',
+    required: false,
+    description: 'The offset in the file that the uploaded data starts from, in quotes. Left out when it is zero.',
+    example: '"65536"',
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        upload: {
+          type: 'string',
+          format: 'binary',
+        },
+      },
+    },
+  })
+  @Post('/sharedfiles/upload.ashx')
+  async uploadSharedFile() {
+    throw new NotImplementedException();
   }
 }

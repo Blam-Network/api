@@ -12,7 +12,9 @@ const STORE_ALL_UPLOADS = true;
 const SKIP_STORE_MIMES = [
     'application/x-halo3-multi',
     'application/x-halo3-campaign',
-    'application/x-bungie-datamine'
+    'application/x-bungie-datamine',
+    // Game results from the September 2006 Halo 3 playtest build.
+    'application/x-bungielightweight',
 ]
 
 @Injectable()
